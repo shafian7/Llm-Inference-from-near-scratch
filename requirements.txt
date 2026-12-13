@@ -1,4 +1,5 @@
 numpy
+regex  # \p{L} / \p{N} Unicode classes for the pre-tokenizer regex
 # test-only reference implementations, never imported by engine/
 torch
 safetensors

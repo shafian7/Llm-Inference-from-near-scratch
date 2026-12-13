@@ -81,6 +81,28 @@ def bench_load(dtype=np.float32) -> dict:
     }
 
 
+def bench_tokenizer() -> dict:
+    """Encode the 10k test corpus twice: cold (empty BPE cache) and warm (cache filled)."""
+    from engine.tokenizer import Tokenizer
+
+    sys.path.insert(0, str(ROOT / "tests"))
+    from tokenizer_corpus import build_corpus
+
+    texts = [s for _, s in build_corpus()]
+    n_bytes = sum(len(s.encode()) for s in texts)
+    t0 = time.perf_counter()
+    tok = Tokenizer(MODEL_DIR / "tokenizer.json")
+    t_init = time.perf_counter() - t0
+    out = {"tok_init_s": round(t_init, 3)}
+    for label in ("cold", "warm"):
+        t0 = time.perf_counter()
+        n_tok = sum(len(tok.encode(s)) for s in texts)
+        dt = time.perf_counter() - t0
+        out[f"tok_encode_{label}_tok_s"] = round(n_tok / dt)
+        out[f"tok_encode_{label}_mib_s"] = round(n_bytes / 2**20 / dt, 2)
+    return out
+
+
 def bench_generate(runner, quant: str, max_new_tokens: int, warmup: int) -> dict:
     model = runner.load(MODEL_DIR, quant)
     for _ in range(warmup):
@@ -117,7 +139,8 @@ def show() -> None:
         print("no results yet")
         return
     rows = [json.loads(line) for line in RESULTS.read_text().splitlines() if line.strip()]
-    cols = ["time", "label", "quant", "load_s", "peak_rss_mib", "ttft_ms", "prefill_tok_s", "decode_tok_s"]
+    cols = ["time", "label", "quant", "load_s", "peak_rss_mib", "tok_encode_cold_tok_s",
+            "ttft_ms", "prefill_tok_s", "decode_tok_s"]
     print("| " + " | ".join(cols) + " |")
     print("|" + "---|" * len(cols))
     for r in rows:
@@ -152,6 +175,11 @@ def main() -> int:
     row |= bench_load()
     print(f"[load] {row['load_s']} s ({row['load_gib_per_s']} GiB/s), header {row['header_ms']} ms, "
           f"{row['weights_mib']} MiB as f32")
+
+    print("[tokenizer] encoding the 10k-string test corpus ...")
+    row |= bench_tokenizer()
+    print(f"[tokenizer] init {row['tok_init_s']} s | cold {row['tok_encode_cold_tok_s']:,} tok/s "
+          f"({row['tok_encode_cold_mib_s']} MiB/s) | warm {row['tok_encode_warm_tok_s']:,} tok/s")
 
     try:
         runner = importlib.import_module("engine.runner")

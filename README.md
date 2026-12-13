@@ -12,7 +12,7 @@ KV cache and sampling are all hand-written. Reference libraries (`torch`, `safet
 | # | phase | status |
 |---|---|---|
 | 1 | Parse safetensors, list layers and shapes | ✅ bit-exact vs reference ([notes](docs/phase1-safetensors.md)) |
-| 2 | BPE tokenizer, 10k-string round-trip vs reference | |
+| 2 | BPE tokenizer, 10k-string round-trip vs reference | ✅ 10,000 / 10,000 exact ids + decode, exhaustive NFC check ([notes](docs/phase2-tokenizer.md)) |
 | 3 | Naive f32 forward pass, logits within 1e-3 of reference | |
 | 4 | KV cache: identical output, measured speedup | |
 | 5 | Temperature / top-k / top-p, seeded | |
