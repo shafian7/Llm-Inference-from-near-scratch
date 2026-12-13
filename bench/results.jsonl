@@ -1,0 +1,1 @@
+{"time": "2026-12-13T14:13:40+00:00", "label": "phase1-load", "git": null, "machine": "arm64 26.6.2", "python": "3.14.2", "numpy": "2.5.5", "header_ms": 9.931, "load_s": 1.177, "weights_mib": 1884.6, "load_gib_per_s": 1.56, "peak_rss_mib": 2133.3}

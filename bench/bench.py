@@ -1,0 +1,179 @@
+"""Benchmark harness. Run it after every phase; each run appends one row to bench/results.jsonl.
+
+    .venv/bin/python bench/bench.py --label "phase1"
+    .venv/bin/python bench/bench.py --show          # print the history as a Markdown table
+
+What it measures
+----------------
+load      Time to parse the header and materialise every weight in the working dtype,
+          plus process peak RSS afterwards. (The page cache is warm after the first
+          run; we can't drop it without sudo, so treat this as a warm-cache number.)
+generate  Only once an engine exists. The harness imports `engine.runner` and expects:
+
+              load(model_dir: Path, quant: str) -> model
+              generate(model, prompt_ids: list[int], max_new_tokens: int) -> Iterator[int]
+                  greedy decode, yields one token id at a time
+
+          It timestamps every yielded token, so it can split
+              prefill = time to first token (processes the whole prompt)
+              decode  = steady-state tokens/sec for the rest
+          These are different workloads (one is matrix-matrix, the other matrix-vector,
+          memory-bandwidth bound), so they are reported separately.
+
+The prompt is fixed token ids, not text. The benchmark doesn't depend on the
+tokenizer, and the numbers stay comparable across phases.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import platform
+import resource
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from engine.safetensors import SafeTensorsFile  # noqa: E402
+
+MODEL_DIR = ROOT / "models" / "qwen2.5-0.5b-instruct"
+RESULTS = ROOT / "bench" / "results.jsonl"
+
+# "<|im_start|>user\nExplain how a CPU cache works.<|im_end|>\n<|im_start|>assistant\n"
+# encoded with the reference Qwen2.5 tokenizer. Phase 2 has a test that re-derives these ids.
+PROMPT_IDS = [151644, 872, 198, 840, 20772, 1246, 264, 13940, 6500, 4278, 13, 151645, 198, 151644, 77091, 198]
+
+
+def peak_rss_mib() -> float:
+    r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return r / 2**20 if sys.platform == "darwin" else r / 1024  # macOS: bytes, Linux: KiB
+
+
+def git_sha() -> str | None:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, stderr=subprocess.DEVNULL, text=True
+        ).strip()
+    except Exception:
+        return None
+
+
+def bench_load(dtype=np.float32) -> dict:
+    t0 = time.perf_counter()
+    st = SafeTensorsFile(MODEL_DIR / "model.safetensors")
+    t_header = time.perf_counter() - t0
+    weights = {name: st.get(name, dtype) for name in st.keys()}
+    t_total = time.perf_counter() - t0
+    nbytes = sum(w.nbytes for w in weights.values())
+    st.close()
+    return {
+        "header_ms": round(t_header * 1e3, 3),
+        "load_s": round(t_total, 3),
+        "weights_mib": round(nbytes / 2**20, 1),
+        "load_gib_per_s": round(nbytes / 2**30 / t_total, 2),
+    }
+
+
+def bench_generate(runner, quant: str, max_new_tokens: int, warmup: int) -> dict:
+    model = runner.load(MODEL_DIR, quant)
+    for _ in range(warmup):
+        for _ in runner.generate(model, PROMPT_IDS, 4):
+            pass
+
+    t0 = time.perf_counter()
+    stamps, tokens = [], []
+    for tok in runner.generate(model, PROMPT_IDS, max_new_tokens):
+        stamps.append(time.perf_counter())
+        tokens.append(int(tok))
+    if not stamps:
+        raise RuntimeError("generate() yielded no tokens")
+
+    ttft = stamps[0] - t0
+    decode_n = len(stamps) - 1
+    decode_s = stamps[-1] - stamps[0]
+    return {
+        "quant": quant,
+        "prompt_tokens": len(PROMPT_IDS),
+        "new_tokens": len(tokens),
+        "ttft_ms": round(ttft * 1e3, 1),
+        "prefill_tok_s": round(len(PROMPT_IDS) / ttft, 2),
+        "decode_tok_s": round(decode_n / decode_s, 2) if decode_n else None,
+        "e2e_tok_s": round(len(tokens) / (stamps[-1] - t0), 2),
+        # Greedy output should be identical run to run and phase to phase (until quantization).
+        # A change here means correctness changed, not only speed.
+        "output_head": tokens[:16],
+    }
+
+
+def show() -> None:
+    if not RESULTS.exists():
+        print("no results yet")
+        return
+    rows = [json.loads(line) for line in RESULTS.read_text().splitlines() if line.strip()]
+    cols = ["time", "label", "quant", "load_s", "peak_rss_mib", "ttft_ms", "prefill_tok_s", "decode_tok_s"]
+    print("| " + " | ".join(cols) + " |")
+    print("|" + "---|" * len(cols))
+    for r in rows:
+        r = {**r, "time": r["time"][:16].replace("T", " ")}
+        print("| " + " | ".join(str(r.get(c, "")) for c in cols) + " |")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--label", default="dev", help="what you're measuring, e.g. 'phase3-naive'")
+    ap.add_argument("--quant", default="f32", choices=["f32", "int8", "int4"])
+    ap.add_argument("--max-new-tokens", type=int, default=64)
+    ap.add_argument("--warmup", type=int, default=1)
+    ap.add_argument("--no-save", action="store_true")
+    ap.add_argument("--show", action="store_true")
+    args = ap.parse_args()
+
+    if args.show:
+        show()
+        return 0
+
+    row: dict = {
+        "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "label": args.label,
+        "git": git_sha(),
+        "machine": f"{platform.machine()} {platform.mac_ver()[0] or platform.release()}",
+        "python": platform.python_version(),
+        "numpy": np.__version__,
+    }
+
+    print(f"[load] reading weights from {MODEL_DIR.name} ...")
+    row |= bench_load()
+    print(f"[load] {row['load_s']} s ({row['load_gib_per_s']} GiB/s), header {row['header_ms']} ms, "
+          f"{row['weights_mib']} MiB as f32")
+
+    try:
+        runner = importlib.import_module("engine.runner")
+    except ModuleNotFoundError:
+        runner = None
+        print("[generate] skipped: engine/runner.py doesn't exist yet (arrives in phase 3)")
+    if runner is not None:
+        print(f"[generate] quant={args.quant}, {len(PROMPT_IDS)} prompt + {args.max_new_tokens} new tokens ...")
+        row |= bench_generate(runner, args.quant, args.max_new_tokens, args.warmup)
+        print(f"[generate] TTFT {row['ttft_ms']} ms | prefill {row['prefill_tok_s']} tok/s | "
+              f"decode {row['decode_tok_s']} tok/s")
+
+    row["peak_rss_mib"] = round(peak_rss_mib(), 1)
+    print(f"[mem] peak RSS {row['peak_rss_mib']} MiB")
+
+    if not args.no_save:
+        RESULTS.parent.mkdir(exist_ok=True)
+        with RESULTS.open("a") as f:
+            f.write(json.dumps(row) + "\n")
+        print(f"saved -> {RESULTS.relative_to(ROOT)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

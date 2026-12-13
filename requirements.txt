@@ -1,0 +1,6 @@
+numpy
+# test-only reference implementations, never imported by engine/
+torch
+safetensors
+tokenizers
+pytest

@@ -1,0 +1,58 @@
+# llm-inference
+
+An LLM inference engine written from scratch, to learn how transformers actually run.
+Target: **Qwen2.5-0.5B-Instruct** on an **Apple M4 MacBook Air**.
+
+Rules: no `transformers`, no llama.cpp, no `generate()`. The tokenizer, forward pass,
+KV cache and sampling are all hand-written. Reference libraries (`torch`, `safetensors`,
+`tokenizers`) appear **only in tests**, as referees.
+
+## Phases
+
+| # | phase | status |
+|---|---|---|
+| 1 | Parse safetensors, list layers and shapes | ✅ bit-exact vs reference ([notes](docs/phase1-safetensors.md)) |
+| 2 | BPE tokenizer, 10k-string round-trip vs reference | |
+| 3 | Naive f32 forward pass, logits within 1e-3 of reference | |
+| 4 | KV cache: identical output, measured speedup | |
+| 5 | Temperature / top-k / top-p, seeded | |
+| 6 | INT8 → INT4 quantization with perplexity | |
+
+## Setup
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+Download the model into `models/qwen2.5-0.5b-instruct/`:
+
+```bash
+mkdir -p models/qwen2.5-0.5b-instruct && cd models/qwen2.5-0.5b-instruct && for f in config.json generation_config.json tokenizer.json tokenizer_config.json vocab.json merges.txt model.safetensors; do curl -sSLfO "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/resolve/main/$f"; done
+```
+
+## Run
+
+```bash
+.venv/bin/python scripts/inspect_model.py
+```
+
+```bash
+.venv/bin/python -m pytest -q tests/
+```
+
+```bash
+.venv/bin/python bench/bench.py --label phase1-load
+```
+
+```bash
+.venv/bin/python bench/bench.py --show
+```
+
+## Benchmarks
+
+Recorded in `bench/results.jsonl`, one row per run.
+
+| phase | quant | load (s) | peak RSS (MiB) | TTFT (ms) | prefill tok/s | decode tok/s |
+|---|---|---|---|---|---|---|
+| 1 (load only) | f32 | 1.18 | 2133 | | | |
