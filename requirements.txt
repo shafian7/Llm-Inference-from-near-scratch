@@ -4,4 +4,5 @@ regex  # \p{L} / \p{N} Unicode classes for the pre-tokenizer regex
 torch
 safetensors
 tokenizers
+transformers
 pytest

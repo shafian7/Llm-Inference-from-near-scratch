@@ -56,6 +56,29 @@ def peak_rss_mib() -> float:
     return r / 2**20 if sys.platform == "darwin" else r / 1024  # macOS: bytes, Linux: KiB
 
 
+def footprint_mib() -> tuple[float, float] | None:
+    """(current, peak) physical footprint on macOS, the number Activity Monitor shows.
+
+    Preferred over plain RSS because it also counts pages the OS has compressed,
+    and it tracks its own peak.
+    """
+    import os
+    import re
+
+    try:
+        out = subprocess.run(["footprint", "-p", str(os.getpid())], capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        return None
+    vals = {}
+    for key in ("phys_footprint", "phys_footprint_peak"):
+        m = re.search(rf"{key}:\s*([\d.]+)\s*([KMG])B", out)
+        if m:
+            vals[key] = float(m.group(1)) * {"K": 1 / 1024, "M": 1, "G": 1024}[m.group(2)]
+    if len(vals) != 2:
+        return None
+    return round(vals["phys_footprint"], 1), round(vals["phys_footprint_peak"], 1)
+
+
 def git_sha() -> str | None:
     try:
         return subprocess.check_output(
@@ -117,6 +140,10 @@ def bench_generate(runner, quant: str, max_new_tokens: int, warmup: int) -> dict
     if not stamps:
         raise RuntimeError("generate() yielded no tokens")
 
+    # Measure memory here, while the model is still alive (it's freed when we return).
+    fp = footprint_mib()
+    steady = fp[0] if fp else None
+
     ttft = stamps[0] - t0
     decode_n = len(stamps) - 1
     decode_s = stamps[-1] - stamps[0]
@@ -128,6 +155,7 @@ def bench_generate(runner, quant: str, max_new_tokens: int, warmup: int) -> dict
         "prefill_tok_s": round(len(PROMPT_IDS) / ttft, 2),
         "decode_tok_s": round(decode_n / decode_s, 2) if decode_n else None,
         "e2e_tok_s": round(len(tokens) / (stamps[-1] - t0), 2),
+        "rss_mib": steady,
         # Greedy output should be identical run to run and phase to phase (until quantization).
         # A change here means correctness changed, not only speed.
         "output_head": tokens[:16],
@@ -139,7 +167,7 @@ def show() -> None:
         print("no results yet")
         return
     rows = [json.loads(line) for line in RESULTS.read_text().splitlines() if line.strip()]
-    cols = ["time", "label", "quant", "load_s", "peak_rss_mib", "tok_encode_cold_tok_s",
+    cols = ["time", "label", "quant", "load_s", "peak_rss_mib", "rss_mib", "tok_encode_cold_tok_s",
             "ttft_ms", "prefill_tok_s", "decode_tok_s"]
     print("| " + " | ".join(cols) + " |")
     print("|" + "---|" * len(cols))
@@ -172,7 +200,12 @@ def main() -> int:
     }
 
     print(f"[load] reading weights from {MODEL_DIR.name} ...")
-    row |= bench_load()
+    # In a child process, so its throwaway copy of the weights doesn't inflate this
+    # process's peak RSS, which should reflect only the engine.
+    import multiprocessing as mp
+
+    with mp.get_context("spawn").Pool(1) as pool:
+        row |= pool.apply(bench_load)
     print(f"[load] {row['load_s']} s ({row['load_gib_per_s']} GiB/s), header {row['header_ms']} ms, "
           f"{row['weights_mib']} MiB as f32")
 
@@ -192,8 +225,12 @@ def main() -> int:
         print(f"[generate] TTFT {row['ttft_ms']} ms | prefill {row['prefill_tok_s']} tok/s | "
               f"decode {row['decode_tok_s']} tok/s")
 
-    row["peak_rss_mib"] = round(peak_rss_mib(), 1)
-    print(f"[mem] peak RSS {row['peak_rss_mib']} MiB")
+    # Peak includes transient load-time memory (mmap'd file pages + bf16->f32 temporaries).
+    # Steady-state is what the engine holds while generating.
+    # rss_mib (steady state while generating) is set by bench_generate, if it ran.
+    fp = footprint_mib()
+    row["peak_rss_mib"] = fp[1] if fp else round(peak_rss_mib(), 1)
+    print(f"[mem] peak {row['peak_rss_mib']} MiB | while generating {row.get('rss_mib')} MiB")
 
     if not args.no_save:
         RESULTS.parent.mkdir(exist_ok=True)

@@ -13,7 +13,7 @@ KV cache and sampling are all hand-written. Reference libraries (`torch`, `safet
 |---|---|---|
 | 1 | Parse safetensors, list layers and shapes | ✅ bit-exact vs reference ([notes](docs/phase1-safetensors.md)) |
 | 2 | BPE tokenizer, 10k-string round-trip vs reference | ✅ 10,000 / 10,000 exact ids + decode, exhaustive NFC check ([notes](docs/phase2-tokenizer.md)) |
-| 3 | Naive f32 forward pass, logits within 1e-3 of reference | |
+| 3 | Naive f32 forward pass, logits within 1e-3 of reference | ✅ max \|Δ\| 3.9e-4 vs f64 reference, greedy identical ([notes](docs/phase3-forward-pass.md)) |
 | 4 | KV cache: identical output, measured speedup | |
 | 5 | Temperature / top-k / top-p, seeded | |
 | 6 | INT8 → INT4 quantization with perplexity | |
@@ -53,6 +53,9 @@ mkdir -p models/qwen2.5-0.5b-instruct && cd models/qwen2.5-0.5b-instruct && for 
 
 Recorded in `bench/results.jsonl`, one row per run.
 
-| phase | quant | load (s) | peak RSS (MiB) | TTFT (ms) | prefill tok/s | decode tok/s |
-|---|---|---|---|---|---|---|
-| 1 (load only) | f32 | 1.18 | 2133 | | | |
+Memory is macOS `phys_footprint` (what Activity Monitor shows), sampled while generating.
+Prompt: 16 tokens, 64 new tokens, greedy.
+
+| phase | quant | memory (MiB) | TTFT (ms) | prefill tok/s | decode tok/s |
+|---|---|---|---|---|---|
+| 3 naive, no cache | f32 | 2569 | 51 | 313 | 13.5 |
