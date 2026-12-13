@@ -125,8 +125,13 @@ class Qwen2Model:
                     w_down=g(p + "mlp.down_proj.weight"),
                 ))
 
-    def attention(self, L: Layer, x: np.ndarray, cos: np.ndarray, sin: np.ndarray) -> np.ndarray:
-        """Causal grouped-query self-attention. x: [T, 896] (already normalized)."""
+    def attention(self, L: Layer, x: np.ndarray, cos: np.ndarray, sin: np.ndarray,
+                  cache: "KVCache | None" = None, layer_idx: int = 0, start: int = 0) -> np.ndarray:
+        """Causal grouped-query self-attention over T new tokens at positions start..start+T-1.
+
+        x: [T, 896], already normalized. Without a cache, start is 0 and the T tokens attend
+        only to each other.
+        """
         cfg = self.cfg
         T, hd = x.shape[0], cfg.head_dim
         n_q, n_kv = cfg.num_attention_heads, cfg.num_key_value_heads
@@ -140,23 +145,38 @@ class Qwen2Model:
         q = apply_rope(q, cos, sin)
         k = apply_rope(k, cos, sin)
 
-        # GQA: 14 query heads share 2 KV heads. Query head h reads KV head h // 7.
-        group = n_q // n_kv
-        k = np.repeat(k, group, axis=0)  # [14, T, 64]
-        v = np.repeat(v, group, axis=0)
+        # KV cache: K and V for a token never change once computed (they depend only on
+        # that token and its position, and the causal mask stops later tokens affecting
+        # earlier ones). So store them, and attend over [cached past + new] keys.
+        # Keys go in AFTER RoPE: rotated once, at their own position, never again.
+        if cache is not None:
+            cache.k[layer_idx, :, start : start + T] = k
+            cache.v[layer_idx, :, start : start + T] = v
+            k = cache.k[layer_idx, :, : start + T]  # [2, S, 64], S = start + T
+            v = cache.v[layer_idx, :, : start + T]
+        S = k.shape[1]
 
-        # scores[h, i, j] = how much token i attends to token j.
+        # GQA without copying K/V: view the 14 query heads as [2 groups, 7, T, 64] and let
+        # broadcasting pair each group of 7 with its one KV head. (np.repeat would copy the
+        # whole cache 7x on every step.) Query head h still reads KV head h // 7.
+        group = n_q // n_kv
+        q = q.reshape(n_kv, group, T, hd)                    # [2, 7, T, 64]
+        k, v = k[:, None], v[:, None]                        # [2, 1, S, 64]
+
+        # scores[.., i, j] = how much new token i attends to token j.
         # Scale by 1/sqrt(64) so score variance doesn't grow with head size.
         # A plain Python float: np.sqrt() would return a float64 *scalar*, and under NumPy 2
         # promotion rules f32_array / np.float64 silently becomes a float64 array.
-        scores = (q @ k.transpose(0, 2, 1)) * (1.0 / hd**0.5)  # [14, T, T]
-        # Causal mask: token i may only see tokens j <= i. The diagonal stays visible
-        # (a token attends to itself); k=1 is where off-by-one bugs live.
-        scores = np.where(np.triu(np.ones((T, T), dtype=bool), k=1), -np.inf, scores)
-        out = softmax(scores) @ v  # [14, T, 64]
+        scores = (q @ k.swapaxes(-1, -2)) * (1.0 / hd**0.5)  # [2, 7, T, S]
+        # Causal mask in ABSOLUTE positions: new token i sits at position start + i and may
+        # see keys j <= start + i. The diagonal stays visible (a token attends to itself).
+        # With a cache, forgetting the `start +` offset is the classic off-by-one.
+        future = np.arange(S)[None, :] > (start + np.arange(T))[:, None]  # [T, S]
+        scores = np.where(future, -np.inf, scores)
+        out = softmax(scores) @ v                            # [2, 7, T, 64]
 
         # Merge heads back: [14, T, 64] -> [T, 896], then mix them with o_proj (no bias).
-        return out.transpose(1, 0, 2).reshape(T, n_q * hd) @ L.wo.T
+        return out.reshape(n_q, T, hd).transpose(1, 0, 2).reshape(T, n_q * hd) @ L.wo.T
 
     @staticmethod
     def mlp(L: Layer, x: np.ndarray) -> np.ndarray:
@@ -164,24 +184,38 @@ class Qwen2Model:
         return (silu(x @ L.w_gate.T) * (x @ L.w_up.T)) @ L.w_down.T
 
     def forward(self, ids: list[int] | np.ndarray, last_only: bool = False,
-                hidden_states: list | None = None) -> np.ndarray:
+                hidden_states: list | None = None, cache: "KVCache | None" = None) -> np.ndarray:
         """Logits for every position ([T, V]), or just the last ([V]) if last_only.
+
+        Without a cache, `ids` is the whole sequence. With one, `ids` are only the NEW
+        tokens: they are placed after the cache.length tokens already stored, their K/V
+        are appended, and the cache length advances. Prefill = one call with the prompt;
+        each decode step = one call with one token.
 
         If `hidden_states` is a list, the residual stream is appended to it after the
         embedding and after every layer (for debugging against a reference).
         """
         cfg = self.cfg
         ids = np.asarray(ids)
+        T = len(ids)
+        start = cache.length if cache is not None else 0
+        if cache is not None and start + T > cache.max_len:
+            raise ValueError(f"KV cache full: {start} + {T} > {cache.max_len}")
+
         x = self.embed[ids]  # [T, 896]: embedding lookup is just row indexing
-        cos, sin = rope_cos_sin(np.arange(len(ids)), cfg.head_dim, cfg.rope_theta)
+        # RoPE angles for the ABSOLUTE positions of the new tokens, not 0..T-1.
+        cos, sin = rope_cos_sin(np.arange(start, start + T), cfg.head_dim, cfg.rope_theta)
         if hidden_states is not None:
             hidden_states.append(x.copy())
 
-        for L in self.layers:
-            x = x + self.attention(L, rms_norm(x, L.in_norm, cfg.rms_norm_eps), cos, sin)
+        for i, L in enumerate(self.layers):
+            h = rms_norm(x, L.in_norm, cfg.rms_norm_eps)
+            x = x + self.attention(L, h, cos, sin, cache=cache, layer_idx=i, start=start)
             x = x + self.mlp(L, rms_norm(x, L.post_norm, cfg.rms_norm_eps))
             if hidden_states is not None:
                 hidden_states.append(x.copy())
+        if cache is not None:
+            cache.length += T  # only after every layer has written its K/V
 
         if last_only:
             x = x[-1:]  # the other positions' logits aren't needed to pick the next token
@@ -190,12 +224,52 @@ class Qwen2Model:
         return logits[0] if last_only else logits
 
 
+class KVCache:
+    """Per-layer keys and values for every token processed so far, preallocated.
+
+    Shape [layers, kv_heads, max_len, head_dim] for each of K and V. For this model that's
+    2 (K,V) x 24 layers x 2 heads x 64 dims x 4 bytes = 24 KiB per token in float32,
+    or 768 MiB at the full 32K context. GQA is why it's that small: with 14 KV heads
+    (one per query head) it would be 7x bigger.
+    """
+
+    def __init__(self, cfg: Qwen2Config, max_len: int):
+        shape = (cfg.num_hidden_layers, cfg.num_key_value_heads, max_len, cfg.head_dim)
+        self.k = np.zeros(shape, dtype=np.float32)
+        self.v = np.zeros(shape, dtype=np.float32)
+        self.max_len = max_len
+        self.length = 0  # tokens stored so far = position of the next token
+
+    @property
+    def nbytes(self) -> int:
+        return self.k.nbytes + self.v.nbytes
+
+
+def generate_greedy_cached(model: Qwen2Model, prompt_ids: list[int], max_new_tokens: int,
+                           stop_ids: set[int] | frozenset[int] = frozenset()):
+    """Greedy decoding with a KV cache.
+
+    Prefill: one forward over the whole prompt fills the cache and gives the first token.
+    Decode: each later step feeds ONLY the token just produced. Per-step cost is now
+    constant in the matmuls (1 token through every weight) and linear in attention
+    (one query against the cached keys), instead of reprocessing everything.
+    """
+    cache = KVCache(model.cfg, len(prompt_ids) + max_new_tokens)
+    logits = model.forward(prompt_ids, last_only=True, cache=cache)  # prefill
+    for step in range(max_new_tokens):
+        nxt = int(np.argmax(logits))
+        yield nxt
+        if nxt in stop_ids or step == max_new_tokens - 1:
+            return
+        logits = model.forward([nxt], last_only=True, cache=cache)  # decode: one token
+
+
 def generate_greedy(model: Qwen2Model, prompt_ids: list[int], max_new_tokens: int,
                     stop_ids: set[int] | frozenset[int] = frozenset()):
     """Naive greedy decoding: re-run the WHOLE sequence for every new token.
 
     Step n costs a forward pass over prompt+n tokens, so total work grows quadratically.
-    That's the waste the KV cache removes in phase 4.
+    Kept as the baseline that generate_greedy_cached must reproduce exactly.
     """
     ids = list(prompt_ids)
     for _ in range(max_new_tokens):

@@ -126,15 +126,15 @@ def bench_tokenizer() -> dict:
     return out
 
 
-def bench_generate(runner, quant: str, max_new_tokens: int, warmup: int) -> dict:
+def bench_generate(runner, quant: str, max_new_tokens: int, warmup: int, use_cache: bool) -> dict:
     model = runner.load(MODEL_DIR, quant)
     for _ in range(warmup):
-        for _ in runner.generate(model, PROMPT_IDS, 4):
+        for _ in runner.generate(model, PROMPT_IDS, 4, use_cache=use_cache):
             pass
 
     t0 = time.perf_counter()
     stamps, tokens = [], []
-    for tok in runner.generate(model, PROMPT_IDS, max_new_tokens):
+    for tok in runner.generate(model, PROMPT_IDS, max_new_tokens, use_cache=use_cache):
         stamps.append(time.perf_counter())
         tokens.append(int(tok))
     if not stamps:
@@ -149,6 +149,7 @@ def bench_generate(runner, quant: str, max_new_tokens: int, warmup: int) -> dict
     decode_s = stamps[-1] - stamps[0]
     return {
         "quant": quant,
+        "kv_cache": use_cache,
         "prompt_tokens": len(PROMPT_IDS),
         "new_tokens": len(tokens),
         "ttft_ms": round(ttft * 1e3, 1),
@@ -167,7 +168,7 @@ def show() -> None:
         print("no results yet")
         return
     rows = [json.loads(line) for line in RESULTS.read_text().splitlines() if line.strip()]
-    cols = ["time", "label", "quant", "load_s", "peak_rss_mib", "rss_mib", "tok_encode_cold_tok_s",
+    cols = ["time", "label", "quant", "kv_cache", "new_tokens", "load_s", "peak_rss_mib", "rss_mib", "tok_encode_cold_tok_s",
             "ttft_ms", "prefill_tok_s", "decode_tok_s"]
     print("| " + " | ".join(cols) + " |")
     print("|" + "---|" * len(cols))
@@ -182,6 +183,7 @@ def main() -> int:
     ap.add_argument("--quant", default="f32", choices=["f32", "int8", "int4"])
     ap.add_argument("--max-new-tokens", type=int, default=64)
     ap.add_argument("--warmup", type=int, default=1)
+    ap.add_argument("--no-cache", action="store_true", help="naive decoding: recompute the whole sequence each step")
     ap.add_argument("--no-save", action="store_true")
     ap.add_argument("--show", action="store_true")
     args = ap.parse_args()
@@ -220,8 +222,8 @@ def main() -> int:
         runner = None
         print("[generate] skipped: engine/runner.py doesn't exist yet (arrives in phase 3)")
     if runner is not None:
-        print(f"[generate] quant={args.quant}, {len(PROMPT_IDS)} prompt + {args.max_new_tokens} new tokens ...")
-        row |= bench_generate(runner, args.quant, args.max_new_tokens, args.warmup)
+        print(f"[generate] quant={args.quant}, kv_cache={not args.no_cache}, {len(PROMPT_IDS)} prompt + {args.max_new_tokens} new tokens ...")
+        row |= bench_generate(runner, args.quant, args.max_new_tokens, args.warmup, not args.no_cache)
         print(f"[generate] TTFT {row['ttft_ms']} ms | prefill {row['prefill_tok_s']} tok/s | "
               f"decode {row['decode_tok_s']} tok/s")
 

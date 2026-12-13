@@ -14,7 +14,7 @@ KV cache and sampling are all hand-written. Reference libraries (`torch`, `safet
 | 1 | Parse safetensors, list layers and shapes | ✅ bit-exact vs reference ([notes](docs/phase1-safetensors.md)) |
 | 2 | BPE tokenizer, 10k-string round-trip vs reference | ✅ 10,000 / 10,000 exact ids + decode, exhaustive NFC check ([notes](docs/phase2-tokenizer.md)) |
 | 3 | Naive f32 forward pass, logits within 1e-3 of reference | ✅ max \|Δ\| 3.9e-4 vs f64 reference, greedy identical ([notes](docs/phase3-forward-pass.md)) |
-| 4 | KV cache: identical output, measured speedup | |
+| 4 | KV cache: identical output, measured speedup | ✅ token-identical over 200 steps, 147× per step at 2K context ([notes](docs/phase4-kv-cache.md)) |
 | 5 | Temperature / top-k / top-p, seeded | |
 | 6 | INT8 → INT4 quantization with perplexity | |
 
@@ -59,3 +59,7 @@ Prompt: 16 tokens, 64 new tokens, greedy.
 | phase | quant | memory (MiB) | TTFT (ms) | prefill tok/s | decode tok/s |
 |---|---|---|---|---|---|
 | 3 naive, no cache | f32 | 2569 | 51 | 313 | 13.5 |
+| 4 KV cache | f32 | 2565 | 53 | 303 | 34.0 |
+
+Decode over 256 new tokens: 33.7 tok/s cached vs 6.6 uncached. Per-step scaling with
+context length: `.venv/bin/python bench/step_latency.py`.
