@@ -123,14 +123,20 @@ PLANTED_BUGS = {
 
 
 @pytest.mark.parametrize("bug", list(PLANTED_BUGS))
-def test_planted_bug_is_caught(bug, tok, model):
+def test_planted_bug_is_caught(bug, tok, model, monkeypatch):
+    import types
+
     import engine.model as em
 
     old, new = PLANTED_BUGS[bug]
     src = Path(em.__file__).read_text()
     assert src.count(old) == 1, "bug pattern no longer matches engine/model.py; update it"
-    g: dict = {"__name__": f"buggy_{bug}"}
-    exec(compile(src.replace(old, new), em.__file__, "exec"), g)
+    # A real (temporary) module, not a bare dict: @dataclass looks its module up in
+    # sys.modules to resolve unqualified annotations such as `Weight`.
+    mod = types.ModuleType(f"buggy_{bug}")
+    monkeypatch.setitem(sys.modules, mod.__name__, mod)
+    exec(compile(src.replace(old, new), em.__file__, "exec"), mod.__dict__)
+    g = mod.__dict__
     buggy = g["Qwen2Model"].__new__(g["Qwen2Model"])
     buggy.__dict__.update(model.__dict__)  # same weights, buggy code
 

@@ -16,7 +16,7 @@ KV cache and sampling are all hand-written. Reference libraries (`torch`, `safet
 | 3 | Naive f32 forward pass, logits within 1e-3 of reference | ✅ max \|Δ\| 3.9e-4 vs f64 reference, greedy identical ([notes](docs/phase3-forward-pass.md)) |
 | 4 | KV cache: identical output, measured speedup | ✅ token-identical over 200 steps, 147× per step at 2K context ([notes](docs/phase4-kv-cache.md)) |
 | 5 | Temperature / top-k / top-p, seeded | ✅ same token set as reference in 2,880 cases, \|Δp\| ≤ 7.4e-7, χ² fit p = 0.39 ([notes](docs/phase5-sampling.md)) |
-| 6 | INT8 → INT4 quantization with perplexity | |
+| 6 | INT8 → INT4 quantization with perplexity | ✅ WikiText-2 ppl f32 15.19 / INT8 15.17 / INT4 18.90 (17.91 with INT8 head); forward within 2.4e-4 of f64 reference ([notes](docs/phase6-quantization.md)) |
 
 ## Setup
 
@@ -29,6 +29,12 @@ Download the model into `models/qwen2.5-0.5b-instruct/`:
 
 ```bash
 mkdir -p models/qwen2.5-0.5b-instruct && cd models/qwen2.5-0.5b-instruct && for f in config.json generation_config.json tokenizer.json tokenizer_config.json vocab.json merges.txt model.safetensors; do curl -sSLfO "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/resolve/main/$f"; done
+```
+
+For perplexity (phase 6), the WikiText-2 raw test set, the file llama.cpp uses:
+
+```bash
+mkdir -p data/wikitext-2 && cd data/wikitext-2 && curl -sSLfO https://huggingface.co/datasets/ggml-org/ci/resolve/main/wikitext-2-raw-v1.zip && unzip -q wikitext-2-raw-v1.zip wikitext-2-raw/wiki.test.raw && rm wikitext-2-raw-v1.zip
 ```
 
 ## Run
@@ -46,7 +52,15 @@ mkdir -p models/qwen2.5-0.5b-instruct && cd models/qwen2.5-0.5b-instruct && for 
 ```
 
 ```bash
-.venv/bin/python bench/bench.py --label phase1-load
+.venv/bin/python scripts/quantize.py int8 int4 int4+int8head
+```
+
+```bash
+.venv/bin/python scripts/perplexity.py
+```
+
+```bash
+.venv/bin/python bench/bench.py --label phase1-load --quant int8
 ```
 
 ```bash
@@ -66,6 +80,13 @@ generation_config.json settings).
 | 3 naive, no cache | f32 | 2569 | 51 | 313 | 13.5 |
 | 4 KV cache | f32 | 2565 | 53 | 303 | 34.0 |
 | 5 sampled (generation_config, seed 0) | f32 | 2568 | 55 | 290 | 32.6 |
+| 6 load fix (bf16 widened in place) | f32 | 2026 | 53 | 305 | 33.8 |
+| 6 quantized | int8 | 735 | 131 | 122 | 10.9 |
+| 6 quantized | int4 | 538 | 266 | 60 | 4.4 |
+| 6 quantized | int4 + int8 head | 589 | 245 | 65 | 4.8 |
+
+Quantization is slower here because NumPy has no int8/int4 matmul: every weight is
+dequantized to float32 before BLAS sees it (see the phase 6 notes).
 
 Decode over 256 new tokens: 33.7 tok/s cached vs 6.6 uncached. Per-step scaling with
 context length: `.venv/bin/python bench/step_latency.py`.

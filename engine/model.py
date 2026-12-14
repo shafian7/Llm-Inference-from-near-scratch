@@ -26,23 +26,27 @@ from pathlib import Path
 import numpy as np
 
 from engine.config import Qwen2Config
+from engine.quant import QuantWeight, embed_rows, from_tensors, linear, quantize, tensor_quant
 from engine.safetensors import SafeTensorsFile
+
+
+Weight = np.ndarray | QuantWeight  # float32, or INT8/INT4 since phase 6 (engine/quant.py)
 
 
 @dataclass
 class Layer:
     in_norm: np.ndarray    # [896]
-    wq: np.ndarray         # [896, 896]   14 heads x 64
+    wq: Weight             # [896, 896]   14 heads x 64
     bq: np.ndarray         # [896]
-    wk: np.ndarray         # [128, 896]   2 KV heads x 64
+    wk: Weight             # [128, 896]   2 KV heads x 64
     bk: np.ndarray         # [128]
-    wv: np.ndarray         # [128, 896]
+    wv: Weight             # [128, 896]
     bv: np.ndarray         # [128]
-    wo: np.ndarray         # [896, 896]
+    wo: Weight             # [896, 896]
     post_norm: np.ndarray  # [896]
-    w_gate: np.ndarray     # [4864, 896]
-    w_up: np.ndarray       # [4864, 896]
-    w_down: np.ndarray     # [896, 4864]
+    w_gate: Weight         # [4864, 896]
+    w_up: Weight           # [4864, 896]
+    w_down: Weight         # [896, 4864]
 
 
 # --- building blocks ----------------------------------------------------------
@@ -103,11 +107,34 @@ def apply_rope(x: np.ndarray, cos: np.ndarray, sin: np.ndarray) -> np.ndarray:
 
 
 class Qwen2Model:
-    def __init__(self, model_dir: str | Path):
+    def __init__(self, model_dir: str | Path, quant: str = "f32", from_file: bool = True):
+        """quant: "f32", "int8" or "int4" for the 7 projections per layer and the
+        embedding/output matrix, or "int4+int8head" for INT4 layers with an INT8
+        embedding/output matrix.
+
+        If scripts/quantize.py has written model-<quant>.safetensors, the small tensors
+        are read straight from it. Otherwise each tensor is quantized from the original
+        checkpoint as it is read. That works too, but the float32 temporaries it creates
+        stay counted against the process even after they're freed (macOS keeps freed
+        large blocks), so memory measurements need the file.
+        """
         model_dir = Path(model_dir)
         self.cfg = cfg = Qwen2Config.from_file(model_dir / "config.json")
-        with SafeTensorsFile(model_dir / "model.safetensors") as st:
-            g = st.get  # bf16 -> f32 copy
+        self.quant = quant
+        qfile = model_dir / f"model-{quant}.safetensors"
+        self.loaded_from = qfile if (quant != "f32" and from_file and qfile.exists()) \
+            else model_dir / "model.safetensors"
+        with SafeTensorsFile(self.loaded_from) as st:
+            if self.loaded_from == qfile:
+                if st.metadata.get("quant") != quant:
+                    raise ValueError(f"{qfile} says quant={st.metadata.get('quant')!r}, expected {quant!r}")
+
+                def g(name: str) -> Weight:
+                    return from_tensors(st, name)
+            else:
+                def g(name: str) -> Weight:  # bf16 -> f32 copy, then quantized if it's a big matrix
+                    return quantize(st.get(name), tensor_quant(name, quant))
+
             self.embed = g("model.embed_tokens.weight")  # [V, 896], also the output projection
             self.final_norm = g("model.norm.weight")
             self.layers = []
@@ -137,9 +164,9 @@ class Qwen2Model:
         n_q, n_kv = cfg.num_attention_heads, cfg.num_key_value_heads
 
         # Project, then split the feature dim into heads: [T, H*64] -> [H, T, 64].
-        q = (x @ L.wq.T + L.bq).reshape(T, n_q, hd).transpose(1, 0, 2)
-        k = (x @ L.wk.T + L.bk).reshape(T, n_kv, hd).transpose(1, 0, 2)
-        v = (x @ L.wv.T + L.bv).reshape(T, n_kv, hd).transpose(1, 0, 2)
+        q = (linear(x, L.wq) + L.bq).reshape(T, n_q, hd).transpose(1, 0, 2)
+        k = (linear(x, L.wk) + L.bk).reshape(T, n_kv, hd).transpose(1, 0, 2)
+        v = (linear(x, L.wv) + L.bv).reshape(T, n_kv, hd).transpose(1, 0, 2)
 
         # Position enters ONLY here, by rotating q and k. v is not rotated.
         q = apply_rope(q, cos, sin)
@@ -176,12 +203,12 @@ class Qwen2Model:
         out = softmax(scores) @ v                            # [2, 7, T, 64]
 
         # Merge heads back: [14, T, 64] -> [T, 896], then mix them with o_proj (no bias).
-        return out.reshape(n_q, T, hd).transpose(1, 0, 2).reshape(T, n_q * hd) @ L.wo.T
+        return linear(out.reshape(n_q, T, hd).transpose(1, 0, 2).reshape(T, n_q * hd), L.wo)
 
     @staticmethod
     def mlp(L: Layer, x: np.ndarray) -> np.ndarray:
         """SwiGLU: the gate (through SiLU) decides how much of each 'up' feature passes."""
-        return (silu(x @ L.w_gate.T) * (x @ L.w_up.T)) @ L.w_down.T
+        return linear(silu(linear(x, L.w_gate)) * linear(x, L.w_up), L.w_down)
 
     def forward(self, ids: list[int] | np.ndarray, last_only: bool = False,
                 hidden_states: list | None = None, cache: "KVCache | None" = None) -> np.ndarray:
@@ -202,7 +229,7 @@ class Qwen2Model:
         if cache is not None and start + T > cache.max_len:
             raise ValueError(f"KV cache full: {start} + {T} > {cache.max_len}")
 
-        x = self.embed[ids]  # [T, 896]: embedding lookup is just row indexing
+        x = embed_rows(self.embed, ids)  # [T, 896]: embedding lookup is just row indexing
         # RoPE angles for the ABSOLUTE positions of the new tokens, not 0..T-1.
         cos, sin = rope_cos_sin(np.arange(start, start + T), cfg.head_dim, cfg.rope_theta)
         if hidden_states is not None:
@@ -220,7 +247,7 @@ class Qwen2Model:
         if last_only:
             x = x[-1:]  # the other positions' logits aren't needed to pick the next token
         x = rms_norm(x, self.final_norm, cfg.rms_norm_eps)
-        logits = x @ self.embed.T  # tied: reuse the embedding matrix as the output layer
+        logits = linear(x, self.embed)  # tied: reuse the embedding matrix as the output layer
         return logits[0] if last_only else logits
 
 

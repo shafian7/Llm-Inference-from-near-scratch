@@ -183,7 +183,7 @@ def show() -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--label", default="dev", help="what you're measuring, e.g. 'phase3-naive'")
-    ap.add_argument("--quant", default="f32", choices=["f32", "int8", "int4"])
+    ap.add_argument("--quant", default="f32", choices=["f32", "int8", "int4", "int4+int8head"])
     ap.add_argument("--max-new-tokens", type=int, default=64)
     ap.add_argument("--warmup", type=int, default=1)
     ap.add_argument("--no-cache", action="store_true", help="naive decoding: recompute the whole sequence each step")

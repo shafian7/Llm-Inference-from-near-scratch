@@ -82,7 +82,9 @@ def bf16_to_f32(raw: np.ndarray) -> np.ndarray:
     exponent, mantissa truncated from 23 to 7 bits. So widening is exact: shift
     the bits into the high half of a uint32 and reinterpret as float32.
     """
-    return (raw.astype(np.uint32) << 16).view(np.float32)
+    out = raw.astype(np.uint32)
+    out <<= 16  # in place: one allocation per tensor, not two (freed temporaries stay
+    return out.view(np.float32)  # counted against the process on macOS; see phase 6)
 
 
 class SafeTensorsFile:
@@ -164,3 +166,33 @@ class SafeTensorsFile:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+_NP_TO_ST = {np.dtype("<f4"): "F32", np.dtype("<f2"): "F16", np.dtype("i1"): "I8", np.dtype("u1"): "U8"}
+
+
+def save_safetensors(path: str | Path, tensors: dict[str, np.ndarray], metadata: dict[str, str] | None = None) -> None:
+    """Write a .safetensors file: the same three parts the reader parses.
+
+    Tensors are laid out largest element size first (float32, then float16, then bytes),
+    so with the header padded to 8 bytes every tensor starts at an offset that is a
+    multiple of its element size and can be viewed in place without misalignment.
+    """
+    items = sorted(tensors.items(), key=lambda kv: -kv[1].dtype.itemsize)
+    header: dict = {"__metadata__": dict(metadata)} if metadata else {}
+    offset = 0
+    for name, arr in items:
+        if arr.dtype not in _NP_TO_ST:
+            raise ValueError(f"{name}: dtype {arr.dtype} not supported by the writer")
+        header[name] = {"dtype": _NP_TO_ST[arr.dtype], "shape": list(arr.shape),
+                        "data_offsets": [offset, offset + arr.nbytes]}
+        offset += arr.nbytes
+    hb = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    hb += b" " * (-len(hb) % 8)  # pad with spaces to 8-byte alignment, as the format allows
+    tmp = Path(str(path) + ".tmp")
+    with open(tmp, "wb") as f:
+        f.write(struct.pack("<Q", len(hb)))
+        f.write(hb)
+        for _, arr in items:
+            f.write(np.ascontiguousarray(arr).tobytes())
+    tmp.replace(path)  # atomic: a half-written file never appears under the real name

@@ -12,9 +12,7 @@ STOP_IDS = frozenset({151645, 151643})  # <|im_end|>, <|endoftext|>
 
 
 def load(model_dir: Path, quant: str) -> Qwen2Model:
-    if quant != "f32":
-        raise NotImplementedError(f"quant={quant} arrives in phase 6")
-    return Qwen2Model(model_dir)
+    return Qwen2Model(model_dir, quant)
 
 
 def generate(model: Qwen2Model, prompt_ids: list[int], max_new_tokens: int,
