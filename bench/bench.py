@@ -126,15 +126,16 @@ def bench_tokenizer() -> dict:
     return out
 
 
-def bench_generate(runner, quant: str, max_new_tokens: int, warmup: int, use_cache: bool) -> dict:
+def bench_generate(runner, quant: str, max_new_tokens: int, warmup: int, use_cache: bool,
+                   sampling=None) -> dict:
     model = runner.load(MODEL_DIR, quant)
     for _ in range(warmup):
-        for _ in runner.generate(model, PROMPT_IDS, 4, use_cache=use_cache):
+        for _ in runner.generate(model, PROMPT_IDS, 4, use_cache=use_cache, sampling=sampling):
             pass
 
     t0 = time.perf_counter()
     stamps, tokens = [], []
-    for tok in runner.generate(model, PROMPT_IDS, max_new_tokens, use_cache=use_cache):
+    for tok in runner.generate(model, PROMPT_IDS, max_new_tokens, use_cache=use_cache, sampling=sampling):
         stamps.append(time.perf_counter())
         tokens.append(int(tok))
     if not stamps:
@@ -150,6 +151,7 @@ def bench_generate(runner, quant: str, max_new_tokens: int, warmup: int, use_cac
     return {
         "quant": quant,
         "kv_cache": use_cache,
+        "sampling": None if sampling is None else {k: v for k, v in vars(sampling).items()},
         "prompt_tokens": len(PROMPT_IDS),
         "new_tokens": len(tokens),
         "ttft_ms": round(ttft * 1e3, 1),
@@ -158,7 +160,8 @@ def bench_generate(runner, quant: str, max_new_tokens: int, warmup: int, use_cac
         "e2e_tok_s": round(len(tokens) / (stamps[-1] - t0), 2),
         "rss_mib": steady,
         # Greedy output should be identical run to run and phase to phase (until quantization).
-        # A change here means correctness changed, not only speed.
+        # A change here means correctness changed, not only speed. Sampled output is fixed
+        # by the seed, so it is comparable between runs with the same settings.
         "output_head": tokens[:16],
     }
 
@@ -168,12 +171,12 @@ def show() -> None:
         print("no results yet")
         return
     rows = [json.loads(line) for line in RESULTS.read_text().splitlines() if line.strip()]
-    cols = ["time", "label", "quant", "kv_cache", "new_tokens", "load_s", "peak_rss_mib", "rss_mib", "tok_encode_cold_tok_s",
+    cols = ["time", "label", "quant", "kv_cache", "sampled", "new_tokens", "load_s", "peak_rss_mib", "rss_mib", "tok_encode_cold_tok_s",
             "ttft_ms", "prefill_tok_s", "decode_tok_s"]
     print("| " + " | ".join(cols) + " |")
     print("|" + "---|" * len(cols))
     for r in rows:
-        r = {**r, "time": r["time"][:16].replace("T", " ")}
+        r = {**r, "time": r["time"][:16].replace("T", " "), "sampled": bool(r.get("sampling"))}
         print("| " + " | ".join(str(r.get(c, "")) for c in cols) + " |")
 
 
@@ -184,6 +187,9 @@ def main() -> int:
     ap.add_argument("--max-new-tokens", type=int, default=64)
     ap.add_argument("--warmup", type=int, default=1)
     ap.add_argument("--no-cache", action="store_true", help="naive decoding: recompute the whole sequence each step")
+    ap.add_argument("--sample", action="store_true",
+                    help="sample with the model's generation_config.json settings instead of greedy")
+    ap.add_argument("--seed", type=int, default=0, help="RNG seed for --sample")
     ap.add_argument("--no-save", action="store_true")
     ap.add_argument("--show", action="store_true")
     args = ap.parse_args()
@@ -223,7 +229,12 @@ def main() -> int:
         print("[generate] skipped: engine/runner.py doesn't exist yet (arrives in phase 3)")
     if runner is not None:
         print(f"[generate] quant={args.quant}, kv_cache={not args.no_cache}, {len(PROMPT_IDS)} prompt + {args.max_new_tokens} new tokens ...")
-        row |= bench_generate(runner, args.quant, args.max_new_tokens, args.warmup, not args.no_cache)
+        sampling = None
+        if args.sample:
+            from engine.sampling import SamplingParams
+            sampling = SamplingParams.from_generation_config(MODEL_DIR / "generation_config.json", seed=args.seed)
+            print(f"[generate] sampling {sampling}")
+        row |= bench_generate(runner, args.quant, args.max_new_tokens, args.warmup, not args.no_cache, sampling)
         print(f"[generate] TTFT {row['ttft_ms']} ms | prefill {row['prefill_tok_s']} tok/s | "
               f"decode {row['decode_tok_s']} tok/s")
 

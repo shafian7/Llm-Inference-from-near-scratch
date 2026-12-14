@@ -245,9 +245,10 @@ class KVCache:
         return self.k.nbytes + self.v.nbytes
 
 
-def generate_greedy_cached(model: Qwen2Model, prompt_ids: list[int], max_new_tokens: int,
-                           stop_ids: set[int] | frozenset[int] = frozenset()):
-    """Greedy decoding with a KV cache.
+def generate_cached(model: Qwen2Model, prompt_ids: list[int], max_new_tokens: int,
+                    stop_ids: set[int] | frozenset[int] = frozenset(), pick=None):
+    """Decoding with a KV cache. `pick(logits, seen_ids) -> id` chooses each token;
+    the default is argmax (greedy). Phase 5 passes a Sampler.
 
     Prefill: one forward over the whole prompt fills the cache and gives the first token.
     Decode: each later step feeds ONLY the token just produced. Per-step cost is now
@@ -255,13 +256,21 @@ def generate_greedy_cached(model: Qwen2Model, prompt_ids: list[int], max_new_tok
     (one query against the cached keys), instead of reprocessing everything.
     """
     cache = KVCache(model.cfg, len(prompt_ids) + max_new_tokens)
+    seen = list(prompt_ids)  # the repetition penalty looks at prompt + output
     logits = model.forward(prompt_ids, last_only=True, cache=cache)  # prefill
     for step in range(max_new_tokens):
-        nxt = int(np.argmax(logits))
+        nxt = int(np.argmax(logits)) if pick is None else pick(logits, seen)
         yield nxt
         if nxt in stop_ids or step == max_new_tokens - 1:
             return
+        seen.append(nxt)
         logits = model.forward([nxt], last_only=True, cache=cache)  # decode: one token
+
+
+def generate_greedy_cached(model: Qwen2Model, prompt_ids: list[int], max_new_tokens: int,
+                           stop_ids: set[int] | frozenset[int] = frozenset()):
+    """Greedy decoding with a KV cache (phase 4)."""
+    return generate_cached(model, prompt_ids, max_new_tokens, stop_ids)
 
 
 def generate_greedy(model: Qwen2Model, prompt_ids: list[int], max_new_tokens: int,
