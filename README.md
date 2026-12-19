@@ -16,7 +16,14 @@ KV cache and sampling are all hand-written. Reference libraries (`torch`, `safet
 | 3 | Naive f32 forward pass, logits within 1e-3 of reference | ✅ max \|Δ\| 3.9e-4 vs f64 reference, greedy identical ([notes](docs/phase3-forward-pass.md)) |
 | 4 | KV cache: identical output, measured speedup | ✅ token-identical over 200 steps, 147× per step at 2K context ([notes](docs/phase4-kv-cache.md)) |
 | 5 | Temperature / top-k / top-p, seeded | ✅ same token set as reference in 2,880 cases, \|Δp\| ≤ 7.4e-7, χ² fit p = 0.39 ([notes](docs/phase5-sampling.md)) |
-| 6 | INT8 → INT4 quantization with perplexity | ✅ WikiText-2 ppl f32 15.19 / INT8 15.17 / INT4 18.90 (17.91 with INT8 head); forward within 2.4e-4 of f64 reference ([notes](docs/phase6-quantization.md)) |
+| 6 | INT8 → INT4 quantization with perplexity | ✅ WikiText-2 ppl f32 15.19 / INT8 15.17 / INT4 18.17 (17.38 with INT8 head); forward within 2.4e-4 of f64 reference ([notes](docs/phase6-quantization.md)) |
+
+### Stretch goals
+
+| | result |
+|---|---|
+| Metal GPU kernels | ✅ decode 46 / 165 / 200 tok/s (f32 / INT8 / INT4), logits within 7.2e-5 of the NumPy engine at every position ([notes](docs/stretch-metal.md)) |
+| llama.cpp comparison | ✅ same weights: perplexity within 0.01%, identical tokenization of WikiText-2; 82 to 112% of its GPU decode speed ([notes](docs/stretch-llama-cpp.md)) |
 
 ## Setup
 
@@ -64,6 +71,10 @@ mkdir -p data/wikitext-2 && cd data/wikitext-2 && curl -sSLfO https://huggingfac
 ```
 
 ```bash
+.venv/bin/python bench/bench.py --label gpu-int4 --device gpu --quant int4 --max-new-tokens 128
+```
+
+```bash
 .venv/bin/python bench/bench.py --show
 ```
 
@@ -84,6 +95,10 @@ generation_config.json settings).
 | 6 quantized | int8 | 735 | 131 | 122 | 10.9 |
 | 6 quantized | int4 | 538 | 266 | 60 | 4.4 |
 | 6 quantized | int4 + int8 head | 589 | 245 | 65 | 4.8 |
+| stretch: Metal GPU | f32 | 2109 | 249 | 64 | 46.0 |
+| stretch: Metal GPU | int8 | 696 | 75 | 213 | 165.1 |
+| stretch: Metal GPU | int4 | 490 | 63 | 254 | 199.6 |
+| stretch: Metal GPU | int4 + int8 head | 547 | 63 | 256 | 187.4 |
 
 Quantization is slower here because NumPy has no int8/int4 matmul: every weight is
 dequantized to float32 before BLAS sees it (see the phase 6 notes).

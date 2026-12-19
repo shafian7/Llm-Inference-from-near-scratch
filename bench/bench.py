@@ -127,8 +127,9 @@ def bench_tokenizer() -> dict:
 
 
 def bench_generate(runner, quant: str, max_new_tokens: int, warmup: int, use_cache: bool,
+                   device: str = "cpu",
                    sampling=None) -> dict:
-    model = runner.load(MODEL_DIR, quant)
+    model = runner.load(MODEL_DIR, quant, device=device)
     for _ in range(warmup):
         for _ in runner.generate(model, PROMPT_IDS, 4, use_cache=use_cache, sampling=sampling):
             pass
@@ -150,6 +151,7 @@ def bench_generate(runner, quant: str, max_new_tokens: int, warmup: int, use_cac
     decode_s = stamps[-1] - stamps[0]
     return {
         "quant": quant,
+        "device": device,
         "kv_cache": use_cache,
         "sampling": None if sampling is None else {k: v for k, v in vars(sampling).items()},
         "prompt_tokens": len(PROMPT_IDS),
@@ -171,7 +173,7 @@ def show() -> None:
         print("no results yet")
         return
     rows = [json.loads(line) for line in RESULTS.read_text().splitlines() if line.strip()]
-    cols = ["time", "label", "quant", "kv_cache", "sampled", "new_tokens", "load_s", "peak_rss_mib", "rss_mib", "tok_encode_cold_tok_s",
+    cols = ["time", "label", "device", "quant", "kv_cache", "sampled", "new_tokens", "load_s", "peak_rss_mib", "rss_mib", "tok_encode_cold_tok_s",
             "ttft_ms", "prefill_tok_s", "decode_tok_s"]
     print("| " + " | ".join(cols) + " |")
     print("|" + "---|" * len(cols))
@@ -184,6 +186,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--label", default="dev", help="what you're measuring, e.g. 'phase3-naive'")
     ap.add_argument("--quant", default="f32", choices=["f32", "int8", "int4", "int4+int8head"])
+    ap.add_argument("--device", default="cpu", choices=["cpu", "gpu"], help="gpu: Metal decode kernels")
     ap.add_argument("--max-new-tokens", type=int, default=64)
     ap.add_argument("--warmup", type=int, default=1)
     ap.add_argument("--no-cache", action="store_true", help="naive decoding: recompute the whole sequence each step")
@@ -234,7 +237,8 @@ def main() -> int:
             from engine.sampling import SamplingParams
             sampling = SamplingParams.from_generation_config(MODEL_DIR / "generation_config.json", seed=args.seed)
             print(f"[generate] sampling {sampling}")
-        row |= bench_generate(runner, args.quant, args.max_new_tokens, args.warmup, not args.no_cache, sampling)
+        row |= bench_generate(runner, args.quant, args.max_new_tokens, args.warmup, not args.no_cache,
+                              device=args.device, sampling=sampling)
         print(f"[generate] TTFT {row['ttft_ms']} ms | prefill {row['prefill_tok_s']} tok/s | "
               f"decode {row['decode_tok_s']} tok/s")
 

@@ -8,11 +8,14 @@ one float scale s for a block of them; the weight is then approximately q * s.
                           q = round(w / s) in [-127, 127]. 8 bits + 32/896 bits for the
                           scale = 8.04 bits per weight. 4x smaller than float32.
     INT4, groups of 32    a row's 896 weights are cut into 28 groups of 32, each with its
-                          own scale: s = max|group| / 7, q in [-7, 7]. Two q's per byte.
+                          own scale. As in llama.cpp's Q4_0, the group's largest-magnitude
+                          weight m (with its sign) sets s = m / -8, so m itself lands
+                          exactly on q = -8 and all 16 levels [-8, 7] are used. Two q's
+                          per byte.
                           The scale is stored as float16, like llama.cpp's Q4_0:
                           4 + 16/32 = 4.5 bits per weight. 7.1x smaller than float32.
 
-Why groups for INT4? With only 15 levels, one scale per 896-weight row would be set by
+Why groups for INT4? With only 16 levels, one scale per 896-weight row would be set by
 the row's single largest weight, and every small weight would round to 0. A scale per 32
 weights follows the local magnitude. INT8 has 255 levels, so a per-row scale is enough.
 
@@ -125,7 +128,14 @@ class Int8Weight(QuantWeight):
 
 
 class Int4Weight(QuantWeight):
-    """Symmetric INT4 in groups of 32 along each row, float16 scale per group.
+    """INT4 in groups of 32 along each row, float16 scale per group, no zero point.
+
+    Scale: s = m / -8 where m is the group's largest-magnitude weight, sign included. The
+    scale can be negative; q * s still reproduces m exactly at q = -8, and the opposite
+    side of zero gets levels down to 7 * |s|. The first version used s = max|w| / 7 with
+    q in [-7, 7]: 15 levels, steps 8/7 coarser, 12% more weight error, and WikiText-2
+    perplexity 18.90 instead of 18.17 (found by comparing against llama.cpp; see
+    docs/stretch-llama-cpp.md).
 
     Packing, as in llama.cpp's Q4_0: within a group of 32, byte k holds element k in its
     low nibble and element k+16 in its high nibble. Unpacking is then two shifts writing
@@ -147,12 +157,13 @@ class Int4Weight(QuantWeight):
         if C % GROUP:
             raise ValueError(f"cols {C} not a multiple of the group size {GROUP}")
         g = w.reshape(R, C // GROUP, GROUP)
-        scale = (np.abs(g).max(axis=2) / 7.0).astype(np.float16)
+        m = np.take_along_axis(g, np.abs(g).argmax(axis=2)[:, :, None], axis=2)[:, :, 0]
+        scale = (m / -8.0).astype(np.float16)
         # Quantize with the scale exactly as it will be stored (float16), not the float32
         # one it was computed from: dequantization will only ever see the stored value.
         s = scale.astype(np.float32)
-        safe = np.where(s > 0, s, np.float32(1.0))
-        q = np.clip(np.round(g / safe[:, :, None]), -7, 7).astype(np.int8)
+        safe = np.where(s != 0, s, np.float32(1.0))  # an all-zero group: q = 0
+        q = np.clip(np.round(g / safe[:, :, None]), -8, 7).astype(np.int8)
         lo = q[:, :, : GROUP // 2].view(np.uint8) & 0x0F
         hi = q[:, :, GROUP // 2 :].view(np.uint8) & 0x0F
         return cls((lo | (hi << 4)).astype(np.uint8), scale, C)

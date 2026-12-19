@@ -3,3 +3,5 @@ models/
 __pycache__/
 .pytest_cache/
 data/wikitext-2/
+third_party/
+engine/metal/build/

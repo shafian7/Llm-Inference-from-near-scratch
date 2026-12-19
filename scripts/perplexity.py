@@ -40,6 +40,9 @@ def main() -> int:
     ap.add_argument("--quants", default="f32,int8,int4")
     ap.add_argument("--n-ctx", type=int, default=512)
     ap.add_argument("--windows", type=int, default=40, help="0 = all")
+    ap.add_argument("--convention", default="ours", choices=["ours", "llama.cpp"],
+                    help="llama.cpp scores 255 of each 512-token window (targets 257..511): "
+                         "the halfway token itself is not scored. 'ours' scores 256 (targets 256..511).")
     ap.add_argument("--no-save", action="store_true")
     a = ap.parse_args()
     quants = a.quants.split(",")
@@ -59,10 +62,12 @@ def main() -> int:
     secs = {q: 0.0 for q in quants}
     for w_i, win in enumerate(wins):
         tgt = P.targets(win)
+        skip = 1 if a.convention == "llama.cpp" else 0
+        tgt = tgt[skip:]
         ref = None
         for q, m in models.items():
             t = time.perf_counter()
-            lp = P.window_logprobs(m, win)
+            lp = P.window_logprobs(m, win)[skip:]
             secs[q] += time.perf_counter() - t
             nll[q].append(P.nll(lp, tgt))
             if ref is None:
@@ -94,6 +99,7 @@ def main() -> int:
         with OUT.open("a") as f:
             f.write(json.dumps({"time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                 "dataset": "wikitext-2-raw test", "n_ctx": a.n_ctx, "windows": len(wins),
+                                "convention": a.convention,
                                 "results": rows}) + "\n")
     return 0
 

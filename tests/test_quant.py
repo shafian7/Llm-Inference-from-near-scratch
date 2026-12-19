@@ -57,15 +57,28 @@ def weights(seed=0, shape=(300, 896)):
 
 
 def step_ratio(W, w: np.ndarray) -> float:
-    """max |w - dequant| / (scale / 2) over all weights: <= 1 for correct rounding."""
+    """max over all weights of |w - dequant| / allowed, where allowed is half a step,
+    |scale| / 2 (plus float16 slack for INT4). <= 1 for correct rounding.
+
+    One INT4 exception, inherent to Q4_0's range [-8, 7]: when the group's largest
+    weight is negative it sets the scale on the -8 side, and a weight on the other side
+    beyond 7.5 steps (it can reach 8) clips to +7, so it is allowed one full step.
+    """
     err = np.abs(w - W.dequantize())
     if isinstance(W, Int8Weight):
-        half = np.broadcast_to(W.scale[:, None] / 2, w.shape)
+        s = np.broadcast_to(W.scale[:, None], w.shape)
+        allowed = np.abs(s) / 2
     else:
-        half = np.repeat(W.scale.astype(np.float32), GROUP, axis=1) / 2
-    ok = half > 0
+        s = np.repeat(W.scale.astype(np.float32), GROUP, axis=1)
+        safe = np.where(s != 0, s, 1)
+        clipped = (w / safe) > 7.5
+        allowed = np.where(clipped, np.abs(s), np.abs(s) / 2)
+        # The scale is stored in float16 (relative rounding <= 2^-11), so a weight up to
+        # 8 steps out can land up to 8 * 2^-11 of a step further than the ideal scale says.
+        allowed = allowed + np.abs(s) * 8 * 2.0**-11
+    ok = allowed > 0
     assert (err[~ok] == 0).all(), "a zero scale must mean an exactly-zero block"
-    return float((err[ok] / half[ok]).max())
+    return float((err[ok] / allowed[ok]).max())
 
 
 # --------------------------------------------------------------------- 1. the format
@@ -108,10 +121,9 @@ def test_int4_nibble_unpacking_all_256_bytes():
 
 
 def test_int4_layout_pairs_k_with_k_plus_16():
-    q = np.arange(-7, 8)                      # 15 distinct values
+    q = np.arange(-8, 8)                      # all 16 levels, twice
     w = np.resize(q, GROUP).astype(np.float32)[None, :]  # one group: 32 known weights
-    w[0, 0] = 7.0                             # make max|w| = 7 so the scale is exactly 1
-    W = Int4Weight.quantize(w)
+    W = Int4Weight.quantize(w)                # largest |w| is -8, so the scale is -8 / -8 = 1
     assert W.scale[0, 0] == 1.0
     k = 3
     byte = int(W.packed[0, 0, k])
@@ -122,10 +134,25 @@ def test_int4_layout_pairs_k_with_k_plus_16():
 
 
 def test_int4_scale_is_float16_and_q_in_range():
-    W = Int4Weight.quantize(weights())
+    w = weights()
+    W = Int4Weight.quantize(w)
     assert W.scale.dtype == np.float16
     q = W._unpack(W.packed)
-    assert q.min() >= -7 and q.max() <= 7  # symmetric: -8 is never produced
+    assert q.min() >= -8 and q.max() <= 7
+
+
+def test_int4_largest_weight_lands_on_minus_8():
+    """Q4_0's rule: each group's largest-magnitude weight (either sign) maps to q = -8,
+    so it is represented exactly, up to the float16 rounding of the scale."""
+    w = weights()
+    W = Int4Weight.quantize(w)
+    g = w.reshape(w.shape[0], -1, GROUP)
+    q = W._unpack(W.packed).reshape(g.shape)
+    top = np.abs(g).argmax(axis=2)[:, :, None]
+    nonzero = np.abs(g).max(axis=2) > 0
+    assert (np.take_along_axis(q, top, 2)[:, :, 0][nonzero] == -8).all()
+    deq = W.dequantize().reshape(g.shape)
+    np.testing.assert_allclose(np.take_along_axis(deq, top, 2), np.take_along_axis(g, top, 2), rtol=2**-10)
 
 
 def test_storage_size():

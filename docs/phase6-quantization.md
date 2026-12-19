@@ -18,17 +18,27 @@ INT8, one scale per output row
     s = max|row| / 127          q = round(w / s)  ∈ [-127, 127]
     8 bits + one float32 per 896 weights = 8.04 bits/weight         4.0x smaller
 
-INT4, one scale per group of 32 weights along the row
-    s = max|group| / 7          q = round(w / s)  ∈ [-7, 7]
+INT4, one scale per group of 32 weights along the row (llama.cpp's Q4_0 rule)
+    m = the group's largest-magnitude weight, sign included
+    s = m / -8                  q = round(w / s)  ∈ [-8, 7]
     two q's per byte + one float16 per 32 = 4.5 bits/weight          7.1x smaller
 ```
 
-Both are **symmetric**: no zero point, because weights are centred on 0. `q = 0` means
-exactly 0. Rounding error per weight is at most half a step, `s/2`, and the tests check
-that bound for every weight.
+Neither has a **zero point**: weights are centred on 0, so `q = 0` means exactly 0.
+Rounding error per weight is at most half a step, `|s|/2`, and the tests check that bound
+for every weight. INT4 has one exception. Its range is lopsided (−8 to +7), so when the
+largest weight is negative, a weight on the positive side beyond 7.5 steps clips to +7
+and can be off by up to one full step.
+
+> **Revised during the [llama.cpp comparison](stretch-llama-cpp.md).** The first version
+> used `s = max|w| / 7` with `q ∈ [-7, 7]`: symmetric, but only 15 of the 16 levels, so
+> steps were 8/7 coarser. Mapping the largest weight onto −8 (Q4_0's rule) cut INT4 weight
+> error by 12% and perplexity from 18.90 to 18.17. That now matches llama.cpp's own
+> Q4_0 (18.16). Only `Int4Weight.quantize` changed; the byte layout, the kernels and
+> the dequantization are the same.
 
 **Why INT4 needs groups.** INT8 has 255 levels, so one scale per row is plenty. INT4 has
-15. With one scale per row, a row's single largest weight sets the step size for all 896
+16. With one scale per row, a row's single largest weight sets the step size for all 896
 weights, and the ordinary ones round to 0. Rows here have outliers 8 to 24× their RMS. In
 test rows with an outlier, per-row INT4 has 7× the error of groups of 32.
 
@@ -40,15 +50,15 @@ Relative RMS error of the stored weights, on real tensors:
 
 | tensor | INT8 | INT4 (g32) | max\|w\| / RMS |
 |---|---|---|---|
-| q_proj, layer 12 | 0.92% | 10.2% | 12 |
-| k_proj, layer 12 | 0.91% | 10.3% | 8 |
-| o_proj, layer 12 | 0.97% | 9.9% | 18 |
-| gate_proj, layer 12 | 0.91% | 10.3% | 17 |
-| down_proj, layer 12 | 1.18% | 10.4% | 24 |
-| embedding / output | 0.90% | 10.0% | 13 |
+| q_proj, layer 12 | 0.92% | 9.0% | 12 |
+| k_proj, layer 12 | 0.91% | 9.1% | 8 |
+| o_proj, layer 12 | 0.97% | 8.8% | 18 |
+| gate_proj, layer 12 | 0.91% | 9.1% | 17 |
+| down_proj, layer 12 | 1.18% | 9.2% | 24 |
+| embedding / output | 0.90% | 8.9% | 13 |
 
 Each bit you remove doubles the step size. INT8 → INT4 removes 4 bits (16× coarser
-steps); groups win some of that back, so the error grows 11×, not 16×.
+steps); groups win some of that back, so the error grows about 9×, not 16×.
 
 ### The INT4 byte layout
 
@@ -107,8 +117,8 @@ WikiText-2 raw test set, 299,078 tokens: 584 windows of 512, second half of each
 |---|---|---|---|---|
 | float32 | **15.19** ± 0.11 | | | |
 | INT8 | **15.17** ± 0.11 | −0.0014 ± 0.0002 | 0.0026 | 97.0% |
-| INT4 (g32) | **18.90** ± 0.15 | +0.219 ± 0.002 | 0.230 | 74.2% |
-| INT4 layers + INT8 head | **17.91** ± 0.14 | +0.164 ± 0.002 | 0.175 | 78.2% |
+| INT4 (g32) | **18.17** ± 0.14 | +0.179 ± 0.002 | 0.180 | 77.5% |
+| INT4 layers + INT8 head | **17.38** ± 0.13 | +0.135 ± 0.002 | 0.137 | 81.0% |
 
 The ± on each perplexity is wide (the text itself varies), but every level scores the same
 tokens, so the **paired** difference is measured far more tightly (standard error 0.0002
@@ -119,15 +129,17 @@ sample size, but it isn't a gain: rounding noise happens to nudge the distributi
 slightly in the text's favour. KL of 0.0026 nats and 97% top-1 agreement say INT8 is a
 very slightly different model of the same quality.
 
-**INT4 is not free on a 0.5B model: +24% perplexity.** A quarter of the time it ranks a
-different token first. Small models have less redundancy to absorb a 10% error in every
+**INT4 is not free on a 0.5B model: +20% perplexity.** More than a fifth of the time it
+ranks a different token first. Small models have less redundancy to absorb a 9% error in every
 weight. Larger models are generally reported to lose much less at 4 bits; I haven't
 measured that here.
 
-**Where INT4 hurts most: the output head.** llama.cpp's Q4_0 keeps its output matrix at
-6 bits, so I tried the same: INT4 layers, INT8 embedding/output. That one matrix is 28%
+**Where INT4 hurts most: the output head.** llama.cpp's Q4_0 doesn't put its output
+matrix in 4 bits (it aims for 6, and for this model falls back to 8; see the
+[comparison](stretch-llama-cpp.md)), so I tried the same: INT4 layers, INT8
+embedding/output. That one matrix is 28%
 of the parameters, and every token passes through it twice (in and out). Keeping it at
-INT8 removes a quarter of INT4's damage (Δ NLL 0.219 → 0.164; perplexity 18.90 → 17.91)
+INT8 removes a quarter of INT4's damage (Δ NLL 0.179 → 0.135; perplexity 18.17 → 17.38)
 for 58 MiB more (323 vs 265 MiB). It's the cheapest accuracy available here.
 
 Greedy text from the same prompt (`"Explain how a CPU cache works."`):
@@ -136,12 +148,13 @@ Greedy text from the same prompt (`"Explain how a CPU cache works."`):
 f32   A CPU (Central Processing Unit) cache is a small, fast memory that stores frequently accessed data,
       such as instructions and data that are frequently used by the CPU. Here's how a CPU cache works
 int8  (identical for all 40 tokens)
-int4  A CPU (Central Processing Unit) cache is a small, fast memory that stores frequently accessed data
-      to speed up the processing of instructions. Here's how it works:
+int4  A CPU cache is a small, fast storage area in a computer's memory that stores frequently accessed
+      data. It works by storing a small amount of data (typically 1-4 bytes) in a
 ```
 
-INT4 writes something different but still fluent. That's why perplexity, and not
-reading samples, is the measure.
+INT4 writes something different but still fluent, and a little wrong: cache lines are
+64 bytes, not "1-4 bytes". Fluency hides that kind of damage, which is why perplexity,
+and not reading samples, is the measure.
 
 ## Memory
 
