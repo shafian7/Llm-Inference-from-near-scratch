@@ -9,21 +9,21 @@ KV cache and sampling are all hand-written. Reference libraries (`torch`, `safet
 
 ## Phases
 
-| # | phase | status |
+| # | phase | result |
 |---|---|---|
-| 1 | Parse safetensors, list layers and shapes | ✅ bit-exact vs reference ([notes](docs/phase1-safetensors.md)) |
-| 2 | BPE tokenizer, 10k-string round-trip vs reference | ✅ 10,000 / 10,000 exact ids + decode, exhaustive NFC check ([notes](docs/phase2-tokenizer.md)) |
-| 3 | Naive f32 forward pass, logits within 1e-3 of reference | ✅ max \|Δ\| 3.9e-4 vs f64 reference, greedy identical ([notes](docs/phase3-forward-pass.md)) |
-| 4 | KV cache: identical output, measured speedup | ✅ token-identical over 200 steps, 147× per step at 2K context ([notes](docs/phase4-kv-cache.md)) |
-| 5 | Temperature / top-k / top-p, seeded | ✅ same token set as reference in 2,880 cases, \|Δp\| ≤ 7.4e-7, χ² fit p = 0.39 ([notes](docs/phase5-sampling.md)) |
-| 6 | INT8 → INT4 quantization with perplexity | ✅ WikiText-2 ppl f32 15.19 / INT8 15.17 / INT4 18.17 (17.38 with INT8 head); forward within 2.4e-4 of f64 reference ([notes](docs/phase6-quantization.md)) |
+| 1 | Parse safetensors, list layers and shapes | bit-exact vs reference ([notes](docs/phase1-safetensors.md)) |
+| 2 | BPE tokenizer, 10k-string round-trip vs reference | 10,000 / 10,000 exact ids + decode, exhaustive NFC check ([notes](docs/phase2-tokenizer.md)) |
+| 3 | Naive f32 forward pass, logits within 1e-3 of reference | max \|Δ\| 3.9e-4 vs f64 reference, greedy identical ([notes](docs/phase3-forward-pass.md)) |
+| 4 | KV cache: identical output, measured speedup | token-identical over 200 steps, 147× per step at 2K context ([notes](docs/phase4-kv-cache.md)) |
+| 5 | Temperature / top-k / top-p, seeded | same token set as reference in 2,880 cases, \|Δp\| ≤ 7.4e-7, χ² fit p = 0.39 ([notes](docs/phase5-sampling.md)) |
+| 6 | INT8 → INT4 quantization with perplexity | WikiText-2 ppl f32 15.19 / INT8 15.17 / INT4 18.17 (17.38 with INT8 head); forward within 2.4e-4 of f64 reference ([notes](docs/phase6-quantization.md)) |
 
 ### Stretch goals
 
 | | result |
 |---|---|
-| Metal GPU kernels | ✅ decode 46 / 165 / 200 tok/s (f32 / INT8 / INT4), logits within 7.2e-5 of the NumPy engine at every position ([notes](docs/stretch-metal.md)) |
-| llama.cpp comparison | ✅ same weights: perplexity within 0.01%, identical tokenization of WikiText-2; 82 to 112% of its GPU decode speed ([notes](docs/stretch-llama-cpp.md)) |
+| Metal GPU kernels | decode 46 / 165 / 200 tok/s (f32 / INT8 / INT4), logits within 7.2e-5 of the NumPy engine at every position ([notes](docs/stretch-metal.md)) |
+| llama.cpp comparison | same weights: perplexity within 0.01%, identical tokenization of WikiText-2; 82 to 112% of its GPU decode speed ([notes](docs/stretch-llama-cpp.md)) |
 
 ## Setup
 
