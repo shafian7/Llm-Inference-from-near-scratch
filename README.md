@@ -25,6 +25,14 @@ KV cache and sampling are all hand-written. Reference libraries (`torch`, `safet
 | Metal GPU kernels | decode 46 / 165 / 200 tok/s (f32 / INT8 / INT4), logits within 7.2e-5 of the NumPy engine at every position ([notes](docs/stretch-metal.md)) |
 | llama.cpp comparison | same weights: perplexity within 0.01%, identical tokenization of WikiText-2; 82 to 112% of its GPU decode speed ([notes](docs/stretch-llama-cpp.md)) |
 
+### C++ port
+
+A C++17 version with no third-party libraries, tested stage by stage against the Python one.
+
+| # | stage | result |
+|---|---|---|
+| 1 | Safetensors loader | all 290 tensors bit-exact vs reference ([notes](docs/cpp1-safetensors.md)) |
+
 ## Setup
 
 ```bash
@@ -76,6 +84,16 @@ mkdir -p data/wikitext-2 && cd data/wikitext-2 && curl -sSLfO https://huggingfac
 
 ```bash
 .venv/bin/python bench/bench.py --show
+```
+
+C++ (needs CMake):
+
+```bash
+cmake -S cpp -B cpp/build && cmake --build cpp/build -j
+```
+
+```bash
+cpp/build/inspect models/qwen2.5-0.5b-instruct
 ```
 
 ## Benchmarks
