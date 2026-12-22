@@ -16,6 +16,9 @@ add_library(engine STATIC
   src/json.cpp
   src/safetensors.cpp
   src/config.cpp
+  src/unicode.cpp
+  src/unicode_tables.cpp
+  src/tokenizer.cpp
 )
 target_include_directories(engine PUBLIC src)
 target_compile_options(engine PUBLIC -Wall -Wextra -Wpedantic -Wshadow)
@@ -26,3 +29,9 @@ endif()
 
 add_executable(inspect tools/inspect.cpp)
 target_link_libraries(inspect PRIVATE engine)
+
+add_executable(tokenize tools/tokenize.cpp)
+target_link_libraries(tokenize PRIVATE engine)
+
+add_executable(tokenizer_harness tests/tokenizer_harness.cpp)
+target_link_libraries(tokenizer_harness PRIVATE engine)
