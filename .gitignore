@@ -5,3 +5,4 @@ __pycache__/
 data/wikitext-2/
 third_party/
 engine/metal/build/
+cpp/build*/
