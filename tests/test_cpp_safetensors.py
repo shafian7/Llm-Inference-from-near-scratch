@@ -5,17 +5,12 @@ with the official `safetensors` library. Damaged files go to a build with saniti
 on, so a memory error in the parser fails the test even when it happens not to crash.
 (Reads just past the end of the memory-mapped file are the exception: the sanitizer
 doesn't track mappings. The "gap", "overlap" and "past EOF" cases cover those checks.)
-
-The sanitizer build uses Homebrew's LLVM when present. With Apple clang 17 on macOS 26,
-any program built with AddressSanitizer hangs before main(), so Apple's compiler gets
-UndefinedBehaviorSanitizer only.
 """
 
 from __future__ import annotations
 
 import json
 import random
-import shutil
 import struct
 import subprocess
 from pathlib import Path
@@ -27,32 +22,9 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL_DIR = ROOT / "models" / "qwen2.5-0.5b-instruct"
 MODEL = MODEL_DIR / "model.safetensors"
 
-pytestmark = pytest.mark.skipif(shutil.which("cmake") is None, reason="cmake not installed")
 
-
-def build(directory: str, *flags: str) -> Path:
-    out = ROOT / "cpp" / directory
-    for cmd in (["cmake", "-S", ROOT / "cpp", "-B", out, *flags], ["cmake", "--build", out, "-j"]):
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        assert r.returncode == 0, r.stdout + r.stderr
-    return out / "inspect"
-
-
-@pytest.fixture(scope="session")
-def release():
-    return build("build")
-
-
-@pytest.fixture(scope="session")
-def sanitized():
-    brew = Path("/opt/homebrew/opt/llvm/bin/clang++")
-    if brew.exists():
-        return build("build-asan", "-DLLM_SANITIZE=address,undefined", f"-DCMAKE_CXX_COMPILER={brew}")
-    return build("build-ubsan", "-DLLM_SANITIZE=undefined")
-
-
-def run(tool: Path, *args) -> subprocess.CompletedProcess:
-    return subprocess.run([tool, *args], capture_output=True, timeout=30)
+def run(build: Path, *args) -> subprocess.CompletedProcess:
+    return subprocess.run([build / "inspect", *args], capture_output=True, timeout=30)
 
 
 def st_bytes(header, data: bytes = b"") -> bytes:
