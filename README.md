@@ -32,6 +32,7 @@ A C++17 version with no third-party libraries, tested stage by stage against the
 | # | stage | result |
 |---|---|---|
 | 1 | Safetensors loader | all 290 tensors bit-exact vs reference ([notes](docs/cpp1-safetensors.md)) |
+| 2 | BPE tokenizer | ids identical on 10,000 test strings and all of WikiText-2, 1.9 M tokens/s ([notes](docs/cpp2-tokenizer.md)) |
 
 ## Setup
 
@@ -94,6 +95,10 @@ cmake -S cpp -B cpp/build && cmake --build cpp/build -j
 
 ```bash
 cpp/build/inspect models/qwen2.5-0.5b-instruct
+```
+
+```bash
+cpp/build/tokenize models/qwen2.5-0.5b-instruct "Hello world"
 ```
 
 ## Benchmarks
