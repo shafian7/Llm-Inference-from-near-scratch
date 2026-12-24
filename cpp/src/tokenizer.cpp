@@ -244,3 +244,17 @@ std::string Tokenizer::decode(const std::vector<Id>& ids, bool skip_special) con
         if (!skip_special || special_.count(id) == 0) raw += token_bytes(id);
     return unicode::encode_utf8(unicode::decode_utf8(raw));
 }
+
+std::string TextStream::push(Tokenizer::Id id) {
+    pending_ += tok_.token_bytes(id);
+    const std::size_t ready = pending_.size() - unicode::incomplete_suffix(pending_);
+    const std::string text = unicode::encode_utf8(unicode::decode_utf8(std::string_view(pending_).substr(0, ready)));
+    pending_.erase(0, ready);
+    return text;
+}
+
+std::string TextStream::finish() {
+    const std::string text = unicode::encode_utf8(unicode::decode_utf8(pending_));
+    pending_.clear();
+    return text;
+}

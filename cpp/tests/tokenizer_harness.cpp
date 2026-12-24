@@ -1,6 +1,6 @@
 // Lets the Python tests run many cases through one process.
 //
-//   tokenizer_harness <tokenizer.json> <encode|decode|decode_skip|token_bytes|nfc|chunks|bench>
+//   tokenizer_harness <tokenizer.json> <encode|decode|decode_skip|stream|token_bytes|nfc|chunks|bench>
 //
 // One frame in, one frame out (see frames.h).
 // Text is UTF-8; ids and chunk end offsets are arrays of 32-bit integers.
@@ -22,6 +22,13 @@ int main(int argc, char** argv) try {
             write_frame(ids.data(), ids.size() * 4);
         } else if (mode == "decode" || mode == "decode_skip") {
             const auto s = tok.decode(unpack<Tokenizer::Id>(in), mode == "decode_skip");
+            write_frame(s.data(), s.size());
+        } else if (mode == "stream") {
+            // The pieces of text a TextStream gives out, separated by U+0001.
+            TextStream stream(tok);
+            std::string s;
+            for (const auto id : unpack<Tokenizer::Id>(in)) s += stream.push(id) + '\x01';
+            s += stream.finish();
             write_frame(s.data(), s.size());
         } else if (mode == "token_bytes") {
             const auto& s = tok.token_bytes(unpack<Tokenizer::Id>(in).at(0));

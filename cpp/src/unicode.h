@@ -11,6 +11,9 @@ namespace unicode {
 // Invalid sequences become U+FFFD, one per maximal broken piece, as Python's
 // errors="replace" and Rust's from_utf8_lossy do.
 std::u32string decode_utf8(std::string_view bytes);
+// How many bytes at the end are the start of a character that more bytes could complete.
+std::size_t incomplete_suffix(std::string_view bytes);
+
 void append_utf8(std::string& out, char32_t c);
 std::string encode_utf8(std::u32string_view text);
 

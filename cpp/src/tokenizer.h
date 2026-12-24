@@ -41,3 +41,17 @@ private:
     std::vector<std::pair<std::string, Id>> added_;          // longest first
     std::unordered_set<Id> special_;
 };
+
+// Decodes tokens one at a time, for printing text as it is generated. A character can be
+// split over several tokens, so its first bytes are held back until the rest arrive.
+class TextStream {
+public:
+    explicit TextStream(const Tokenizer& tok) : tok_(tok) {}
+
+    std::string push(Tokenizer::Id id);  // the text that is now complete, always valid UTF-8
+    std::string finish();                // whatever is still held back
+
+private:
+    const Tokenizer& tok_;
+    std::string pending_;
+};

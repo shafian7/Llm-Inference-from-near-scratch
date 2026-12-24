@@ -65,38 +65,67 @@ char32_t compose(char32_t a, char32_t b) {
 
 }  // namespace
 
+namespace {
+
+struct Sequence {
+    char32_t c;          // U+FFFD if broken or cut short
+    std::size_t length;  // bytes used
+    bool cut_short;      // fine so far, but the text ended
+};
+
+// Reads the character that starts at i.
+Sequence read_sequence(std::string_view s, std::size_t i) {
+    const std::size_t start = i;
+    const auto lead = static_cast<unsigned char>(s[i++]);
+    if (lead < 0x80) return {lead, 1, false};
+    // How many continuation bytes follow, and the range allowed for the first of them.
+    // The narrowed ranges rule out overlong forms, surrogates and > U+10FFFF.
+    int need;
+    char32_t c;
+    unsigned lo = 0x80, hi = 0xBF;
+    if (lead >= 0xC2 && lead <= 0xDF) {
+        need = 1; c = lead & 0x1Fu;
+    } else if (lead >= 0xE0 && lead <= 0xEF) {
+        need = 2; c = lead & 0x0Fu;
+        if (lead == 0xE0) lo = 0xA0;
+        if (lead == 0xED) hi = 0x9F;
+    } else if (lead >= 0xF0 && lead <= 0xF4) {
+        need = 3; c = lead & 0x07u;
+        if (lead == 0xF0) lo = 0x90;
+        if (lead == 0xF4) hi = 0x8F;
+    } else {
+        return {0xFFFD, 1, false};
+    }
+    for (; need > 0; --need, ++i) {
+        if (i == s.size()) return {0xFFFD, i - start, true};
+        const auto b = static_cast<unsigned char>(s[i]);
+        if (b < lo || b > hi) return {0xFFFD, i - start, false};
+        c = c << 6 | (b & 0x3Fu);
+        lo = 0x80; hi = 0xBF;
+    }
+    return {c, i - start, false};
+}
+
+}  // namespace
+
 std::u32string decode_utf8(std::string_view s) {
     std::u32string out;
     out.reserve(s.size());
-    std::size_t i = 0;
-    while (i < s.size()) {
-        const auto lead = static_cast<unsigned char>(s[i++]);
-        if (lead < 0x80) { out.push_back(lead); continue; }
-        // How many continuation bytes follow, and the range allowed for the first of
-        // them. The narrowed ranges rule out overlong forms, surrogates and > U+10FFFF.
-        int need;
-        char32_t c;
-        unsigned lo = 0x80, hi = 0xBF;
-        if (lead >= 0xC2 && lead <= 0xDF) { need = 1; c = lead & 0x1Fu; }
-        else if (lead >= 0xE0 && lead <= 0xEF) {
-            need = 2; c = lead & 0x0Fu;
-            if (lead == 0xE0) lo = 0xA0;
-            if (lead == 0xED) hi = 0x9F;
-        } else if (lead >= 0xF0 && lead <= 0xF4) {
-            need = 3; c = lead & 0x07u;
-            if (lead == 0xF0) lo = 0x90;
-            if (lead == 0xF4) hi = 0x8F;
-        } else { out.push_back(0xFFFD); continue; }
-        while (need > 0 && i < s.size()) {
-            const auto b = static_cast<unsigned char>(s[i]);
-            if (b < lo || b > hi) break;
-            c = c << 6 | (b & 0x3Fu);
-            lo = 0x80; hi = 0xBF;
-            ++i; --need;
-        }
-        out.push_back(need == 0 ? c : 0xFFFD);
+    for (std::size_t i = 0; i < s.size();) {
+        const Sequence q = read_sequence(s, i);
+        out.push_back(q.c);
+        i += q.length;
     }
     return out;
+}
+
+std::size_t incomplete_suffix(std::string_view s) {
+    for (std::size_t i = 0; i < s.size();) {
+        const Sequence q = read_sequence(s, i);
+        if (q.cut_short) return q.length;
+        i += q.length;
+    }
+    return 0;
 }
 
 void append_utf8(std::string& out, char32_t c) {
