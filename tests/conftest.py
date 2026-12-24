@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+BREW_CLANG = Path("/opt/homebrew/opt/llvm/bin/clang++")
 
 
 def build(directory: str, *flags: str) -> Path:
@@ -37,7 +38,6 @@ def release():
 
 @pytest.fixture(scope="session")
 def sanitized():
-    brew = Path("/opt/homebrew/opt/llvm/bin/clang++")
-    if brew.exists():
-        return build("build-asan", "-DLLM_SANITIZE=address,undefined", f"-DCMAKE_CXX_COMPILER={brew}")
+    if BREW_CLANG.exists():
+        return build("build-asan", "-DLLM_SANITIZE=address,undefined", f"-DCMAKE_CXX_COMPILER={BREW_CLANG}")
     return build("build-ubsan", "-DLLM_SANITIZE=undefined")
