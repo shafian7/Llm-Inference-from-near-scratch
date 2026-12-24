@@ -22,6 +22,7 @@ add_library(engine STATIC
   src/kernels.cpp
   src/model.cpp
   src/thread_pool.cpp
+  src/sampling.cpp
 )
 target_include_directories(engine PUBLIC src)
 target_compile_options(engine PUBLIC -Wall -Wextra -Wpedantic -Wshadow)
@@ -33,13 +34,13 @@ if(LLM_SANITIZE)
   target_link_options(engine PUBLIC -fsanitize=${LLM_SANITIZE})
 endif()
 
-foreach(tool inspect tokenize predict bench)
+foreach(tool inspect tokenize predict bench generate)
   add_executable(${tool} tools/${tool}.cpp)
   target_link_libraries(${tool} PRIVATE engine)
 endforeach()
 
 # Driven by the Python tests in ../tests.
-foreach(harness tokenizer_harness kernel_harness model_harness pool_test)
+foreach(harness tokenizer_harness kernel_harness model_harness sampling_harness pool_test)
   add_executable(${harness} tests/${harness}.cpp)
   target_link_libraries(${harness} PRIVATE engine)
 endforeach()
