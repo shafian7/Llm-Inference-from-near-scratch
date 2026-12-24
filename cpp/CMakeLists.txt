@@ -19,19 +19,27 @@ add_library(engine STATIC
   src/unicode.cpp
   src/unicode_tables.cpp
   src/tokenizer.cpp
+  src/kernels.cpp
+  src/model.cpp
+  src/thread_pool.cpp
 )
 target_include_directories(engine PUBLIC src)
 target_compile_options(engine PUBLIC -Wall -Wextra -Wpedantic -Wshadow)
+if(LLM_SANITIZE STREQUAL "thread")
+  target_compile_definitions(engine PRIVATE LLM_TSAN)
+endif()
 if(LLM_SANITIZE)
   target_compile_options(engine PUBLIC -fsanitize=${LLM_SANITIZE} -fno-sanitize-recover=all -g)
   target_link_options(engine PUBLIC -fsanitize=${LLM_SANITIZE})
 endif()
 
-add_executable(inspect tools/inspect.cpp)
-target_link_libraries(inspect PRIVATE engine)
+foreach(tool inspect tokenize predict bench)
+  add_executable(${tool} tools/${tool}.cpp)
+  target_link_libraries(${tool} PRIVATE engine)
+endforeach()
 
-add_executable(tokenize tools/tokenize.cpp)
-target_link_libraries(tokenize PRIVATE engine)
-
-add_executable(tokenizer_harness tests/tokenizer_harness.cpp)
-target_link_libraries(tokenizer_harness PRIVATE engine)
+# Driven by the Python tests in ../tests.
+foreach(harness tokenizer_harness kernel_harness model_harness pool_test)
+  add_executable(${harness} tests/${harness}.cpp)
+  target_link_libraries(${harness} PRIVATE engine)
+endforeach()
