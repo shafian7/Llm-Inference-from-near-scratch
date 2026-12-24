@@ -35,6 +35,7 @@ A C++17 version with no third-party libraries, tested stage by stage against the
 | 2 | BPE tokenizer | ids identical on 10,000 test strings and all of WikiText-2, 1.9 M tokens/s ([notes](docs/cpp2-tokenizer.md)) |
 | 3 | Float32 forward pass, hand-written NEON kernels | max \|Δlogit\| 1.3e-4 vs f64 reference, greedy identical ([notes](docs/cpp3-forward-pass.md)) |
 | 4 | KV cache and thread pool | decode 41 tok/s vs 33 for NumPy, bit-identical for any thread count ([notes](docs/cpp4-kv-cache.md)) |
+| 5 | Sampling and a streaming text generator | same token set as reference in 2,880 cases, \|Δp\| ≤ 8.0e-7 ([notes](docs/cpp5-sampling.md)) |
 
 ## Setup
 
@@ -105,6 +106,10 @@ cpp/build/tokenize models/qwen2.5-0.5b-instruct "Hello world"
 
 ```bash
 cpp/build/predict models/qwen2.5-0.5b-instruct "The capital of France is"
+```
+
+```bash
+cpp/build/generate models/qwen2.5-0.5b-instruct "Write a haiku about rain." --seed 1
 ```
 
 ```bash
