@@ -33,6 +33,8 @@ A C++17 version with no third-party libraries, tested stage by stage against the
 |---|---|---|
 | 1 | Safetensors loader | all 290 tensors bit-exact vs reference ([notes](docs/cpp1-safetensors.md)) |
 | 2 | BPE tokenizer | ids identical on 10,000 test strings and all of WikiText-2, 1.9 M tokens/s ([notes](docs/cpp2-tokenizer.md)) |
+| 3 | Float32 forward pass, hand-written NEON kernels | max \|Δlogit\| 1.3e-4 vs f64 reference, greedy identical ([notes](docs/cpp3-forward-pass.md)) |
+| 4 | KV cache and thread pool | decode 41 tok/s vs 33 for NumPy, bit-identical for any thread count ([notes](docs/cpp4-kv-cache.md)) |
 
 ## Setup
 
@@ -101,6 +103,14 @@ cpp/build/inspect models/qwen2.5-0.5b-instruct
 cpp/build/tokenize models/qwen2.5-0.5b-instruct "Hello world"
 ```
 
+```bash
+cpp/build/predict models/qwen2.5-0.5b-instruct "The capital of France is"
+```
+
+```bash
+cpp/build/bench models/qwen2.5-0.5b-instruct my-label >> bench/results.jsonl
+```
+
 ## Benchmarks
 
 Recorded in `bench/results.jsonl`, one row per run.
@@ -122,6 +132,7 @@ generation_config.json settings).
 | stretch: Metal GPU | int8 | 696 | 75 | 213 | 165.1 |
 | stretch: Metal GPU | int4 | 490 | 63 | 254 | 199.6 |
 | stretch: Metal GPU | int4 + int8 head | 547 | 63 | 256 | 187.4 |
+| C++ 4: KV cache, 6 threads | f32 | 1895 | 48 | 331 | 40.9 |
 
 Quantization is slower here because NumPy has no int8/int4 matmul: every weight is
 dequantized to float32 before BLAS sees it (see the phase 6 notes).
